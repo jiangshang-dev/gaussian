@@ -1,0 +1,21 @@
+:root {
+  color: #f3ead8;
+  background: #100e0c;
+  font-family: "Avenir Next", "PingFang SC", "Noto Sans SC", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #app {
+  margin: 0;
+  height: 100%;
+  background:
+    radial-gradient(1200px 500px at 20% -10%, rgba(212, 180, 131, 0.16), transparent 55%),
+    #100e0c;
+}
+
+button, input { font-family: inherit; }
+
+.serif {
+  font-family: "Songti SC", "Noto Serif SC", "STSong", serif;
+}

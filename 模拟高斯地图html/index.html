@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>联展馆 · 模拟高斯地图</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #141311; color: #f3ece2; font: 14px/1.5 "Songti SC", "Source Han Serif SC", Palatino, serif; }
+  canvas#view { width: 100vw; height: 100vh; display: block; touch-action: none; cursor: grab; }
+  canvas#view:active { cursor: grabbing; }
+  aside, #minimap-wrap, footer, #cross {
+    position: absolute;
+  }
+  aside {
+    top: 16px; left: 16px; width: 308px;
+    padding: 16px 16px 14px;
+    background: rgba(22, 20, 18, 0.88);
+    border: 1px solid rgba(255, 244, 220, 0.16);
+    border-radius: 14px;
+    backdrop-filter: blur(8px);
+  }
+  aside small { display: block; letter-spacing: 0.08em; color: #d7c4a4; font-size: 11px; }
+  aside h1 { margin: 6px 0 4px; font-size: 20px; font-weight: 600; }
+  aside .lead { margin: 0 0 10px; color: #cbbba6; font-size: 13px; }
+  #hall { font-size: 16px; margin-bottom: 4px; }
+  #pose, #look, #count { margin: 0; color: #e7dccb; font-variant-numeric: tabular-nums; }
+  #look { min-height: 1.5em; color: #f0d7a4; }
+  #count { color: #b7aa9a; font-size: 12px; margin-top: 4px; }
+  label { display: block; margin: 10px 0 4px; color: #b7aa9a; font-size: 12px; }
+  select {
+    width: 100%; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid rgba(255,244,220,0.18);
+    background: #2a241e; color: #f6efe4; font: inherit;
+  }
+  .keys { margin: 10px 0 0; color: #b7aa9a; font-size: 12px; }
+  #minimap-wrap {
+    left: 16px; bottom: 16px;
+    padding: 8px 8px 6px;
+    background: rgba(22, 20, 18, 0.88);
+    border: 1px solid rgba(255, 244, 220, 0.16);
+    border-radius: 14px;
+  }
+  #minimap { display: block; width: 280px; height: 220px; border-radius: 8px; cursor: pointer; }
+  #minimap-wrap p { margin: 4px 4px 0; color: #b7aa9a; font-size: 11px; }
+  footer {
+    right: 16px; bottom: 16px;
+    max-width: min(560px, calc(100vw - 340px));
+    padding: 8px 14px; border-radius: 12px;
+    background: rgba(22, 20, 18, 0.82);
+    color: #d9cbb8; font-size: 12px;
+  }
+  #cross {
+    left: 50%; top: 50%; width: 7px; height: 7px; margin: -3px 0 0 -3px;
+    border: 1.5px solid rgba(255, 244, 220, 0.85); border-radius: 50%;
+    pointer-events: none; mix-blend-mode: difference;
+  }
+  #fallback {
+    display: none; position: absolute; inset: 0; place-items: center;
+    padding: 24px; text-align: center;
+  }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0"></canvas>
+<div id="cross"></div>
+<aside>
+  <small>SIMULATED 3DGS · 坐标对齐定位演示 · 非照片训练</small>
+  <h1>联展馆 · 模拟高斯地图</h1>
+  <p class="lead">高斯基元按后端 MuseumMap 铺在 28×21 米馆图上。x 向东，y 向北，朝向 0° 面向 +x。</p>
+  <div id="hall">生成场景…</div>
+  <p id="pose"></p>
+  <p id="look"></p>
+  <p id="count"></p>
+  <label for="jump">跳到展位</label>
+  <select id="jump"></select>
+  <p class="keys">拖动转向，WASD 或方向键走动，按住 Shift 加快。眼高固定 1.65 米。点平面图可落到该处。</p>
+</aside>
+<div id="minimap-wrap">
+  <canvas id="minimap" width="280" height="220"></canvas>
+  <p>北在上，东在右 · 与平面图同一坐标系</p>
+</div>
+<footer>合成高斯基元，用来看馆内怎么走 · 不是照片训练的 ply，不能拿真实画面定位</footer>
+<div id="fallback"></div>
+<script>
+const MAP_W = 28, MAP_H = 21, EYE_H = 1.65, CEIL = 3.85;
+
+const HALLS = [
+  { id: 'bronze', name: '青铜厅', kind: 'hall', x0: 0, y0: 0, x1: 12, y1: 9,
+    floor: [0.62, 0.52, 0.38], wall: [0.46, 0.14, 0.15], frieze: [0.58, 0.42, 0.30] },
+  { id: 'painting', name: '书画厅', kind: 'hall', x0: 16, y0: 0, x1: 28, y1: 9,
+    floor: [0.55, 0.56, 0.58], wall: [0.34, 0.40, 0.46], frieze: [0.62, 0.58, 0.48] },
+  { id: 'ceramic', name: '陶瓷厅', kind: 'hall', x0: 0, y0: 12, x1: 12, y1: 21,
+    floor: [0.58, 0.64, 0.60], wall: [0.40, 0.30, 0.28], frieze: [0.55, 0.62, 0.56] },
+  { id: 'link-east', name: '东连廊', kind: 'corridor', x0: 12, y0: 3, x1: 16, y1: 6,
+    floor: [0.46, 0.42, 0.36], wall: [0.34, 0.30, 0.26], frieze: [0.48, 0.42, 0.34] },
+  { id: 'link-south', name: '南连廊', kind: 'corridor', x0: 4, y0: 9, x1: 8, y1: 12,
+    floor: [0.46, 0.42, 0.36], wall: [0.34, 0.30, 0.26], frieze: [0.48, 0.42, 0.34] }
+];
+
+const EXHIBITS = [
+  { id: 'houmuwu', name: '后母戊鼎', hall: 'bronze', x: 9.0, y: 4.5, r: 1.05, stand: [6.5, 4.5] },
+  { id: 'siyang', name: '四羊方尊', hall: 'bronze', x: 3.6, y: 7.2, r: 0.6, stand: [3.6, 5.3] },
+  { id: 'goujian', name: '越王勾践剑', hall: 'bronze', x: 3.2, y: 2.2, r: 0.95, stand: [5.2, 2.2] },
+  { id: 'qingming', name: '清明上河图', hall: 'painting', x: 24.2, y: 4.5, r: 1.25, stand: [21.8, 4.5] },
+  { id: 'qianli', name: '千里江山图', hall: 'painting', x: 19.0, y: 7.0, r: 0.95, stand: [19.0, 4.9] },
+  { id: 'lanting', name: '兰亭序（冯承素摹本）', hall: 'painting', x: 19.2, y: 2.0, r: 0.7, stand: [19.2, 3.9] },
+  { id: 'xiaohe', name: '萧何月下追韩信梅瓶', hall: 'ceramic', x: 8.6, y: 16.5, r: 0.55, stand: [6.5, 16.5] },
+  { id: 'ru', name: '汝窑天青釉碗', hall: 'ceramic', x: 3.4, y: 18.2, r: 0.55, stand: [3.4, 16.3] },
+  { id: 'bailu', name: '粉彩百鹿尊', hall: 'ceramic', x: 3.6, y: 13.6, r: 0.55, stand: [5.5, 13.6] }
+];
+
+const view = document.querySelector('#view');
+const gl = view.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance' });
+if (!gl) {
+  document.querySelector('#fallback').style.display = 'grid';
+  document.querySelector('#fallback').textContent = '这个浏览器没有 WebGL 2，打不开模拟高斯地图。';
+  throw new Error('WebGL2 unavailable');
+}
+
+const raw = [];
+function add(x, y, z, c, s, jitter) {
+  if (jitter) {
+    x += Math.sin(z * 19.2 + y * 7.4) * jitter;
+    y += Math.sin(x * 13.1 + z * 5.6) * jitter * 0.35;
+    z += Math.sin(y * 17.7 + x * 3.3) * jitter;
+  }
+  const k = 0.97 + 0.03 * Math.sin(x * 12.989 + y * 4.141 + z * 7.753);
+  raw.push(x, y, z, c[0] * k, c[1] * k, c[2] * k, s);
+}
+function quad(x, y, z, ux, uy, uz, vx, vy, vz, color, step) {
+  const lu = Math.hypot(ux, uy, uz);
+  const lv = Math.hypot(vx, vy, vz);
+  const nu = Math.max(1, Math.ceil(lu / step));
+  const nv = Math.max(1, Math.ceil(lv / step));
+  for (let i = 0; i < nu; i++) {
+    for (let j = 0; j < nv; j++) {
+      const u = (i + 0.5) / nu;
+      const v = (j + 0.5) / nv;
+      const c = typeof color === 'function' ? color(u, v) : color;
+      add(x + ux * u + vx * v, y + uy * u + vy * v, z + uz * u + vz * v, c, step * 1.75, step * 0.32);
+    }
+  }
+}
+function rectFloor(x0, z0, x1, z1, y, color, step) {
+  quad(x0, y, z0, x1 - x0, 0, 0, 0, 0, z1 - z0, color, step);
+}
+function wall(x0, z0, x1, z1, y0, y1, color, step) {
+  if (Math.hypot(x1 - x0, z1 - z0) < 0.04 || y1 <= y0) return;
+  quad(x0, y0, z0, x1 - x0, 0, z1 - z0, 0, y1 - y0, 0, color, step);
+}
+function wallPaint(base, frieze) {
+  return (u, v) => {
+    if (v < 0.055) return [base[0] * 0.55, base[1] * 0.55, base[2] * 0.55];
+    if (v > 0.84) return frieze;
+    return base;
+  };
+}
+function openingWall(x0, z0, x1, z1, gap0, gap1, doorH, color, step) {
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  const dx = (x1 - x0) / len, dz = (z1 - z0) / len;
+  const at = (t) => [x0 + dx * t, z0 + dz * t];
+  const a = at(Math.max(0, gap0));
+  const b = at(Math.min(len, gap1));
+  wall(x0, z0, a[0], a[1], 0, CEIL, color, step);
+  wall(b[0], b[1], x1, z1, 0, CEIL, color, step);
+  wall(a[0], a[1], b[0], b[1], doorH, CEIL, color, step);
+}
+function box(cx, cy, cz, w, h, d, color, step, sides) {
+  const x = cx - w / 2, y = cy - h / 2, z = cz - d / 2;
+  const faces = sides || 'all';
+  if (faces === 'all' || faces.includes('f')) quad(x, y, z, w, 0, 0, 0, h, 0, color, step);
+  if (faces === 'all' || faces.includes('b')) quad(x, y, z + d, w, 0, 0, 0, h, 0, color, step);
+  if (faces === 'all' || faces.includes('l')) quad(x, y, z, 0, 0, d, 0, h, 0, color, step);
+  if (faces === 'all' || faces.includes('r')) quad(x + w, y, z, 0, 0, d, 0, h, 0, color, step);
+  if (faces === 'all' || faces.includes('t')) quad(x, y + h, z, w, 0, 0, 0, 0, d, color, step);
+  if (faces === 'all' || faces.includes('d')) quad(x, y, z, w, 0, 0, 0, 0, d, color, step);
+}
+function lathe(x, z, y0, height, radiusFn, colorFn, na, nt, scale) {
+  for (let j = 0; j < nt; j++) {
+    const t = (j + 0.5) / nt;
+    const r = radiusFn(t);
+    const y = y0 + height * t;
+    for (let i = 0; i < na; i++) {
+      const a = i / na * Math.PI * 2;
+      add(x + Math.cos(a) * r, y, z + Math.sin(a) * r, colorFn(t, a), scale);
+    }
+  }
+}
+function line(x0, z0, x1, z1, y, color, step) {
+  const len = Math.hypot(x1 - x0, z1 - z0);
+  const n = Math.max(1, Math.ceil(len / step));
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    add(x0 + (x1 - x0) * t, y, z0 + (z1 - z0) * t, color, step * 1.2);
+  }
+}
+function grid(x0, z0, x1, z1) {
+  for (let x = Math.ceil(x0); x <= Math.floor(x1); x++) {
+    line(x, z0, x, z1, 0.035, x % 5 === 0 ? [0.28, 0.22, 0.16] : [0.5, 0.42, 0.32], 0.16);
+  }
+  for (let z = Math.ceil(z0); z <= Math.floor(z1); z++) {
+    line(x0, z, x1, z, 0.035, z % 5 === 0 ? [0.28, 0.22, 0.16] : [0.5, 0.42, 0.32], 0.16);
+  }
+}
+function lights(x0, z0, x1, z1) {
+  for (let x = x0 + 2; x < x1 - 0.6; x += 3.2) {
+    for (let z = z0 + 2; z < z1 - 0.6; z += 3.0) {
+      quad(x - 0.42, CEIL - 0.08, z - 0.42, 0.84, 0, 0, 0, 0, 0.84, [1, 0.94, 0.78], 0.1);
+    }
+  }
+}
+function pedestal(x, z, w, d, h) {
+  const stone = [0.72, 0.68, 0.60];
+  box(x, h / 2, z, w, h, d, stone, 0.07);
+  box(x, h + 0.03, z, w + 0.08, 0.06, d + 0.08, [0.58, 0.5, 0.38], 0.06);
+}
+function glassCase(x, z, w, d, h) {
+  const g = [0.78, 0.86, 0.84];
+  const y0 = 0.75;
+  box(x, y0 + h / 2, z, w, h, d, g, 0.09, 'fblr t');
+}
+
+function buildArchitecture() {
+  const step = 0.1;
+  for (const hall of HALLS) {
+    rectFloor(hall.x0, hall.y0, hall.x1, hall.y1, 0.012, hall.floor, step);
+    quad(hall.x0, CEIL, hall.y0, hall.x1 - hall.x0, 0, 0, 0, 0, hall.y1 - hall.y0, [0.80, 0.76, 0.68], 0.18);
+    grid(hall.x0 + 0.15, hall.y0 + 0.15, hall.x1 - 0.15, hall.y1 - 0.15);
+    if (hall.kind === 'hall') lights(hall.x0, hall.y0, hall.x1, hall.y1);
+  }
+  const paint = (id) => {
+    const h = HALLS.find((item) => item.id === id);
+    return wallPaint(h.wall, h.frieze);
+  };
+  const bronze = paint('bronze');
+  const painting = paint('painting');
+  const ceramic = paint('ceramic');
+  const corridor = paint('link-east');
+  wall(0, 0, 12, 0, 0, CEIL, bronze, step);
+  wall(0, 0, 0, 9, 0, CEIL, bronze, step);
+  openingWall(0, 9, 12, 9, 4, 8, 2.65, bronze, step);
+  openingWall(12, 0, 12, 9, 3, 6, 2.65, bronze, step);
+  wall(16, 0, 28, 0, 0, CEIL, painting, step);
+  wall(28, 0, 28, 9, 0, CEIL, painting, step);
+  wall(16, 9, 28, 9, 0, CEIL, painting, step);
+  openingWall(16, 0, 16, 9, 3, 6, 2.65, painting, step);
+  wall(0, 21, 12, 21, 0, CEIL, ceramic, step);
+  wall(0, 12, 0, 21, 0, CEIL, ceramic, step);
+  wall(12, 12, 12, 21, 0, CEIL, ceramic, step);
+  openingWall(0, 12, 12, 12, 4, 8, 2.65, ceramic, step);
+  wall(12, 6, 16, 6, 0, CEIL, corridor, step);
+  wall(12, 3, 16, 3, 0, CEIL, corridor, step);
+  wall(4, 9, 4, 12, 0, CEIL, corridor, step);
+  wall(8, 9, 8, 12, 0, CEIL, corridor, step);
+}
+
+function ding(x, z) {
+  const bronze = [0.62, 0.44, 0.20];
+  const dark = [0.32, 0.22, 0.12];
+  const leg = 0.52, bw = 1.16, bd = 0.8, bh = 0.7;
+  const yb = leg;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      box(x + sx * (bw / 2 - 0.12), leg / 2, z + sz * (bd / 2 - 0.12), 0.13, leg, 0.13, dark, 0.035);
+    }
+  }
+  box(x, yb + bh / 2, z, bw, bh, bd, (u, v) => (v > 0.42 && v < 0.62 ? dark : bronze), 0.04);
+  box(x, yb + bh + 0.035, z, bw + 0.08, 0.07, bd + 0.06, bronze, 0.04);
+  for (const sz of [-1, 1]) {
+    const hz = z + sz * (bd / 2 + 0.02);
+    for (let i = 0; i <= 28; i++) {
+      const a = Math.PI * i / 28;
+      const px = x + Math.cos(Math.PI - a) * 0.22;
+      const py = yb + bh + Math.sin(a) * 0.2;
+      add(px, py, hz, bronze, 0.045);
+      add(px, py, hz + sz * 0.035, dark, 0.04);
+    }
+  }
+}
+function zun(x, z) {
+  const y0 = 0.86;
+  lathe(x, z, y0, 0.92, (t) => {
+    if (t < 0.12) return 0.1 + t * 0.5;
+    if (t < 0.62) return 0.2 + Math.sin((t - 0.12) * 4.2) * 0.07;
+    return 0.16 + (t - 0.62) * 0.72;
+  }, (t, a) => {
+    const sheep = t > 0.48 && t < 0.7 && Math.cos(a * 4) > 0.55;
+    if (sheep) return [0.28, 0.4, 0.3];
+    return Math.sin(a * 7 + t * 9) > 0.72 ? [0.3, 0.42, 0.32] : [0.58, 0.4, 0.18];
+  }, 42, 36, 0.034);
+}
+function swordCase(x, z) {
+  pedestal(x, z, 1.55, 0.48, 0.78);
+  box(x, 0.96, z, 1.28, 0.035, 0.07, [0.36, 0.5, 0.38], 0.03);
+  box(x - 0.62, 0.96, z, 0.16, 0.05, 0.05, [0.62, 0.48, 0.18], 0.03);
+  box(x + 0.58, 0.95, z, 0.22, 0.04, 0.045, [0.18, 0.14, 0.1], 0.03);
+  glassCase(x, z, 1.45, 0.42, 0.42);
+}
+function panel(x, z, faceYaw, w, h, pattern) {
+  const nx = Math.cos(faceYaw), nz = Math.sin(faceYaw);
+  const rx = Math.sin(faceYaw), rz = -Math.cos(faceYaw);
+  const y = 1.48;
+  quad(
+    x - rx * (w / 2) - nx * 0.03, y - h / 2, z - rz * (w / 2) - nz * 0.03,
+    rx * w, 0, rz * w,
+    0, h, 0,
+    (u, v) => (u < 0.035 || u > 0.965 || v < 0.045 || v > 0.955 ? [0.36, 0.24, 0.14] : pattern(u, v)),
+    0.032
+  );
+  pedestal(x, z, Math.min(w * 0.72, 1.3), 0.42, 0.42);
+}
+function qingming(u, v) {
+  if (Math.abs(v - 0.4) < 0.07) return [0.42, 0.55, 0.6];
+  if (u > 0.46 && u < 0.6 && v > 0.3 && v < 0.58) return [0.38, 0.26, 0.16];
+  if (v > 0.74) return [0.74, 0.8, 0.74];
+  if (Math.sin(u * 46) > 0.35 && v > 0.5 && v < 0.72) return [0.48, 0.28, 0.2];
+  return [0.66, 0.56, 0.4];
+}
+function qianli(u, v) {
+  const hill = 0.32 + 0.22 * Math.sin(u * 8.5) + 0.1 * Math.sin(u * 19 + 0.6);
+  if (v > hill + 0.34) return [0.8, 0.88, 0.84];
+  if (v > hill) return [0.22, 0.48, 0.58];
+  if (v > hill - 0.16) return [0.18, 0.5, 0.36];
+  return [0.16, 0.34, 0.42];
+}
+function lanting(u, v) {
+  const col = (u * 14) % 1;
+  const ink = col > 0.28 && col < 0.52 && Math.sin(v * 90 + u * 20) > -0.15 && v > 0.08 && v < 0.92;
+  return ink ? [0.14, 0.11, 0.09] : [0.84, 0.78, 0.64];
+}
+function vase(x, z, y0, height, radiusFn, colorFn) {
+  lathe(x, z, y0, height, radiusFn, colorFn, 40, 34, 0.03);
+}
+function buildExhibits() {
+  pedestal(9, 4.5, 1.45, 1.15, 0.12);
+  ding(9, 4.5);
+  pedestal(3.6, 7.2, 0.7, 0.7, 0.78);
+  zun(3.6, 7.2);
+  swordCase(3.2, 2.2);
+  panel(24.2, 4.5, Math.PI, 2.5, 0.78, qingming);
+  panel(19, 7, -Math.PI / 2, 1.7, 0.86, qianli);
+  panel(19.2, 2, Math.PI / 2, 0.78, 1.15, lanting);
+  pedestal(8.6, 16.5, 0.62, 0.62, 0.78);
+  vase(8.6, 16.5, 0.86, 0.78, (t) => {
+    if (t < 0.08) return 0.1;
+    if (t < 0.72) return 0.12 + Math.sin((t - 0.08) * 3.4) * 0.12;
+    return 0.07 + (1 - t) * 0.08;
+  }, (t, a) => (Math.sin(t * 28) > 0.55 || Math.sin(a * 6 + t * 8) > 0.78 ? [0.16, 0.26, 0.52] : [0.9, 0.92, 0.93]));
+  pedestal(3.4, 18.2, 0.5, 0.5, 0.86);
+  lathe(3.4, 18.2, 0.92, 0.16, (t) => 0.05 + t * 0.13 + (t > 0.65 ? (t - 0.65) * 0.18 : 0), () => [0.55, 0.74, 0.7], 28, 10, 0.028);
+  glassCase(3.4, 18.2, 0.46, 0.46, 0.38);
+  pedestal(3.6, 13.6, 0.66, 0.66, 0.78);
+  vase(3.6, 13.6, 0.86, 0.62, (t) => 0.1 + Math.sin(t * Math.PI) * 0.16, (t, a) => (
+    Math.sin(a * 5 + t * 4) > 0.82 ? [0.42, 0.26, 0.16] : [0.8, 0.58, 0.55]
+  ));
+}
+
+buildArchitecture();
+buildExhibits();
+
+const count = raw.length / 7;
+const src = Float32Array.from(raw);
+const order = new Uint32Array(count);
+const draw = new Float32Array(src.length);
+const depthQ = new Uint8Array(count);
+const BUCKETS = 64;
+const bucketCount = new Int32Array(BUCKETS);
+const bucketCursor = new Int32Array(BUCKETS);
+
+const vs = `#version 300 es
+layout(location=0) in vec3 p;
+layout(location=1) in vec3 color;
+layout(location=2) in float scale;
+uniform vec3 eye;
+uniform vec2 ang;
+uniform vec2 res;
+out vec3 vColor;
+void main() {
+  vec3 d = p - eye;
+  float cy = cos(ang.x), sy = sin(ang.x);
+  float camX = d.x * sy - d.z * cy;
+  float camY = d.y;
+  float camF = d.x * cy + d.z * sy;
+  float cp = cos(ang.y), sp = sin(ang.y);
+  float y2 = camY * cp - camF * sp;
+  float depth = camY * sp + camF * cp;
+  if (depth < 0.15) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 1.0;
+    vColor = color;
+    return;
+  }
+  float focal = 1.25;
+  gl_Position = vec4(camX * focal * res.y / res.x, y2 * focal, depth * 0.001, depth);
+  gl_PointSize = clamp(scale * res.y * focal / depth * 1.55, 1.0, 128.0);
+  float light = (0.86 + 0.14 * exp(-depth * 0.07)) * (0.9 + 0.1 * clamp(p.y / 3.8, 0.0, 1.0));
+  vColor = color * light;
+}`;
+const fs = `#version 300 es
+precision mediump float;
+in vec3 vColor;
+out vec4 outColor;
+void main() {
+  vec2 d = gl_PointCoord * 2.0 - 1.0;
+  float a = exp(-dot(d, d) * 3.2);
+  if (a < 0.04) discard;
+  outColor = vec4(vColor, a * 0.9);
+}`;
+function compile(type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    throw new Error(gl.getShaderInfoLog(shader));
+  }
+  return shader;
+}
+const program = gl.createProgram();
+gl.attachShader(program, compile(gl.VERTEX_SHADER, vs));
+gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fs));
+gl.linkProgram(program);
+if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+gl.useProgram(program);
+const buffer = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+gl.enableVertexAttribArray(0);
+gl.enableVertexAttribArray(1);
+gl.enableVertexAttribArray(2);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12);
+gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24);
+gl.enable(gl.BLEND);
+gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+const eyeLoc = gl.getUniformLocation(program, 'eye');
+const angLoc = gl.getUniformLocation(program, 'ang');
+const resLoc = gl.getUniformLocation(program, 'res');
+
+let eyeX = 4.6, eyeZ = 4.5, yaw = 0, pitch = -0.05;
+const keys = {};
+let dirty = true;
+
+const volumes = [
+  [0.45, 0.45, 11.55, 8.55],
+  [16.45, 0.45, 27.55, 8.55],
+  [0.45, 12.45, 11.55, 20.55],
+  [11.15, 3.4, 16.85, 5.6],
+  [4.4, 8.55, 7.6, 12.45]
+];
+function inside(x, z) {
+  return volumes.some(([x0, z0, x1, z1]) => x >= x0 && x <= x1 && z >= z0 && z <= z1);
+}
+function blocked(x, z) {
+  if (!inside(x, z)) return true;
+  return EXHIBITS.some((item) => Math.hypot(item.x - x, item.y - z) < item.r);
+}
+function tryMove(nx, nz) {
+  if (!blocked(nx, nz)) { eyeX = nx; eyeZ = nz; return; }
+  if (!blocked(nx, eyeZ)) { eyeX = nx; return; }
+  if (!blocked(eyeX, nz)) eyeZ = nz;
+}
+function hallAt(x, y) {
+  for (const hall of HALLS) {
+    if (hall.kind === 'corridor') continue;
+    if (x >= hall.x0 && x <= hall.x1 && y >= hall.y0 && y <= hall.y1) return hall.name;
+  }
+  for (const hall of HALLS) {
+    if (x >= hall.x0 && x <= hall.x1 && y >= hall.y0 && y <= hall.y1) return hall.name;
+  }
+  return '馆外';
+}
+function lookingAt() {
+  let best = null;
+  const fx = Math.cos(yaw), fz = Math.sin(yaw);
+  for (const item of EXHIBITS) {
+    const dx = item.x - eyeX, dz = item.y - eyeZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 4.8 || dist < 0.2) continue;
+    const dot = dx / dist * fx + dz / dist * fz;
+    if (dot < 0.62) continue;
+    if (!best || dist < best.dist) best = { item, dist };
+  }
+  return best;
+}
+function wrapPi(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+function goTo(x, y, faceX, faceY) {
+  if (!blocked(x, y)) { eyeX = x; eyeZ = y; }
+  if (faceX != null) yaw = wrapPi(Math.atan2(faceY - eyeZ, faceX - eyeX));
+  pitch = -0.06;
+  dirty = true;
+}
+
+function sortSplats() {
+  const fx = Math.cos(yaw) * Math.cos(pitch);
+  const fy = Math.sin(pitch);
+  const fz = Math.sin(yaw) * Math.cos(pitch);
+  bucketCount.fill(0);
+  const near = -1, span = 34;
+  for (let i = 0; i < count; i++) {
+    const o = i * 7;
+    let q = ((src[o] - eyeX) * fx + (src[o + 1] - EYE_H) * fy + (src[o + 2] - eyeZ) * fz - near) / span * (BUCKETS - 1);
+    if (q < 0) q = 0;
+    else if (q > BUCKETS - 1) q = BUCKETS - 1;
+    q = q | 0;
+    depthQ[i] = q;
+    bucketCount[q]++;
+  }
+  let sum = 0;
+  for (let b = BUCKETS - 1; b >= 0; b--) {
+    bucketCursor[b] = sum;
+    sum += bucketCount[b];
+  }
+  for (let i = 0; i < count; i++) order[bucketCursor[depthQ[i]]++] = i;
+  for (let n = 0; n < count; n++) draw.set(src.subarray(order[n] * 7, order[n] * 7 + 7), n * 7);
+  gl.bufferData(gl.ARRAY_BUFFER, draw, gl.DYNAMIC_DRAW);
+}
+
+const mapCanvas = document.querySelector('#minimap');
+const mapCtx = mapCanvas.getContext('2d');
+const mapPad = 18;
+const mapScale = Math.min((mapCanvas.width - mapPad * 2) / MAP_W, (mapCanvas.height - mapPad * 2) / MAP_H);
+function mapPoint(x, y) {
+  return [mapPad + x * mapScale, mapPad + (MAP_H - y) * mapScale];
+}
+function drawMap(activeId) {
+  const ctx = mapCtx;
+  ctx.clearRect(0, 0, mapCanvas.width, mapCanvas.height);
+  ctx.fillStyle = '#241f1b';
+  ctx.fillRect(0, 0, mapCanvas.width, mapCanvas.height);
+  const fills = { bronze: '#8d6844', painting: '#5d738c', ceramic: '#4d756c' };
+  for (const hall of HALLS) {
+    const [x, y] = mapPoint(hall.x0, hall.y1);
+    ctx.fillStyle = hall.kind === 'hall' ? fills[hall.id] : '#8b7355';
+    ctx.fillRect(x, y, (hall.x1 - hall.x0) * mapScale, (hall.y1 - hall.y0) * mapScale);
+    ctx.strokeStyle = 'rgba(246, 237, 217, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, y, (hall.x1 - hall.x0) * mapScale, (hall.y1 - hall.y0) * mapScale);
+  }
+  ctx.fillStyle = '#f6edd9';
+  ctx.font = '11px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const hall of HALLS) {
+    if (hall.kind !== 'hall') continue;
+    const [x, y] = mapPoint((hall.x0 + hall.x1) / 2, (hall.y0 + hall.y1) / 2);
+    ctx.fillText(hall.name, x, y);
+  }
+  for (const item of EXHIBITS) {
+    const [x, y] = mapPoint(item.x, item.y);
+    ctx.beginPath();
+    ctx.fillStyle = item.id === activeId ? '#fff6e4' : '#d4b483';
+    ctx.arc(x, y, item.id === activeId ? 4.5 : 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const [sx, sy] = mapPoint(eyeX, eyeZ);
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(-yaw);
+  ctx.beginPath();
+  ctx.moveTo(11, 0);
+  ctx.lineTo(-7, 5);
+  ctx.lineTo(-4, 0);
+  ctx.lineTo(-7, -5);
+  ctx.closePath();
+  ctx.fillStyle = '#f7f1e6';
+  ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = '#d7c4a4';
+  ctx.font = '10px sans-serif';
+  ctx.fillText('北', mapCanvas.width / 2, 10);
+  ctx.fillText('东', mapCanvas.width - 12, mapCanvas.height / 2);
+}
+
+const hallEl = document.querySelector('#hall');
+const poseEl = document.querySelector('#pose');
+const lookEl = document.querySelector('#look');
+const countEl = document.querySelector('#count');
+countEl.textContent = count.toLocaleString() + ' 个合成高斯基元';
+
+const jump = document.querySelector('#jump');
+const spots = [
+  ['青铜厅入口一带', 4.6, 4.5, 9.0, 4.5],
+  ...EXHIBITS.map((item) => ['正对' + item.name, item.stand[0], item.stand[1], item.x, item.y]),
+  ['书画厅中部', 21.5, 4.5, 24.2, 4.5],
+  ['陶瓷厅中部', 6.2, 16.2, 8.6, 16.5],
+  ['东连廊', 14, 4.5, 22, 4.5],
+  ['南连廊', 6, 10.5, 6, 16]
+];
+for (const [name] of spots) {
+  const option = document.createElement('option');
+  option.textContent = name;
+  jump.append(option);
+}
+jump.addEventListener('change', () => {
+  const spot = spots[jump.selectedIndex];
+  goTo(spot[1], spot[2], spot[3], spot[4]);
+});
+mapCanvas.addEventListener('click', (event) => {
+  const rect = mapCanvas.getBoundingClientRect();
+  const sx = (event.clientX - rect.left) / rect.width * mapCanvas.width;
+  const sy = (event.clientY - rect.top) / rect.height * mapCanvas.height;
+  const x = (sx - mapPad) / mapScale;
+  const y = MAP_H - (sy - mapPad) / mapScale;
+  if (!inside(x, y) || blocked(x, y)) return;
+  eyeX = x;
+  eyeZ = y;
+  dirty = true;
+});
+
+window.addEventListener('keydown', (event) => {
+  keys[event.key.toLowerCase()] = true;
+  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(event.key.toLowerCase())) event.preventDefault();
+});
+window.addEventListener('keyup', (event) => { keys[event.key.toLowerCase()] = false; });
+window.addEventListener('blur', () => { for (const key of Object.keys(keys)) keys[key] = false; });
+view.addEventListener('pointerdown', (event) => view.setPointerCapture(event.pointerId));
+view.addEventListener('pointermove', (event) => {
+  if (!event.buttons) return;
+  yaw = wrapPi(yaw - event.movementX * 0.0042);
+  pitch = Math.max(-1.05, Math.min(1.05, pitch - event.movementY * 0.0036));
+  dirty = true;
+});
+view.addEventListener('contextmenu', (event) => event.preventDefault());
+
+let last = performance.now();
+let sortedPose = null;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const forward = (keys.w || keys.arrowup ? 1 : 0) - (keys.s || keys.arrowdown ? 1 : 0);
+  const strafe = (keys.d || keys.arrowright ? 1 : 0) - (keys.a || keys.arrowleft ? 1 : 0);
+  if (forward || strafe) {
+    const norm = Math.hypot(forward, strafe) || 1;
+    const speed = (keys.shift ? 3.3 : 1.45) * dt / norm;
+    const nx = eyeX + (Math.cos(yaw) * forward + Math.sin(yaw) * strafe) * speed;
+    const nz = eyeZ + (Math.sin(yaw) * forward - Math.cos(yaw) * strafe) * speed;
+    tryMove(nx, nz);
+    dirty = true;
+  }
+  const width = view.clientWidth, height = view.clientHeight;
+  if (view.width !== width || view.height !== height) {
+    view.width = width;
+    view.height = height;
+    dirty = true;
+  }
+  const poseKey = (eyeX * 4 | 0) + ',' + (eyeZ * 4 | 0) + ',' + (yaw * 12 | 0) + ',' + (pitch * 12 | 0);
+  if (dirty || poseKey !== sortedPose) {
+    sortSplats();
+    sortedPose = poseKey;
+    gl.viewport(0, 0, view.width, view.height);
+    gl.clearColor(0.1, 0.095, 0.085, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform3f(eyeLoc, eyeX, EYE_H, eyeZ);
+    gl.uniform2f(angLoc, yaw, pitch);
+    gl.uniform2f(resLoc, view.width, view.height);
+    gl.drawArrays(gl.POINTS, 0, count);
+    dirty = false;
+  }
+  const look = lookingAt();
+  const yawDeg = (yaw * 180 / Math.PI + 360) % 360;
+  hallEl.textContent = hallAt(eyeX, eyeZ);
+  poseEl.textContent = 'x ' + eyeX.toFixed(2) + ' m    y ' + eyeZ.toFixed(2) + ' m    朝向 ' + yawDeg.toFixed(0) + '°';
+  lookEl.textContent = look ? '正对 ' + look.item.name + ' · ' + look.dist.toFixed(1) + ' m' : '视线里没有文物';
+  drawMap(look ? look.item.id : '');
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+window.museumGaussianMap = {
+  getPose() {
+    return {
+      x: eyeX,
+      y: eyeZ,
+      yaw,
+      yawDeg: (yaw * 180 / Math.PI + 360) % 360,
+      hall: hallAt(eyeX, eyeZ),
+      unit: 'meter'
+    };
+  }
+};
+</script>
+</body>
+</html>

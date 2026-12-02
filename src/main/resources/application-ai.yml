@@ -1,0 +1,35 @@
+# AI 眼镜用的对话模型。几何定位不调用它。
+# /api/glasses/look 会把摄像头画面和这段配置一起交给模型。
+# /api/guide/speak 只在演练定位已经认出文物时，用文字词条再讲一遍。
+# 通过环境变量覆盖：AI_BASE_URL / AI_API_KEY / AI_MODEL
+agentscope:
+  ai:
+    llm:
+      base-url: ${AI_BASE_URL:https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1}
+      api-key: ${AI_API_KEY:sk-sp-H.XMLRH.3bV8.MEUCIQC0szblwbLn6SWZp3UQuGbhHdplNK9chBhjTN7q1RrA0AIgbuXuTQNrBnq12XrvzikSaBoRk9kqr4WYPNg3Tdt9lbQ}
+      model-name: ${AI_MODEL:qwen4-max}
+      stream: true
+      temperature: 0.8
+      max-tokens: 14096
+
+    # 封面生成：wan2.7-image-pro（无文字、构图更均衡）；可改成 qwen-image-3.0-pro
+    # api-key 留空时自动复用上面 LLM 的 key
+    image:
+      base-url: ${IMAGE_BASE_URL:https://token-plan.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation}
+      api-key: ${IMAGE_API_KEY:sk-sp-H.XMLRH.3bV8.MEUCIQC0szblwbLn6SWZp3UQuGbhHdplNK9chBhjTN7q1RrA0AIgbuXuTQNrBnq12XrvzikSaBoRk9kqr4WYPNg3Tdt9lbQ}
+      model-name: ${IMAGE_MODEL:wan2.7-image-pro}
+      size: ${IMAGE_SIZE:1664*928}
+      candidate-count: 4
+      timeout-seconds: 240
+
+    # 写作场景默认不记忆、不压缩；需要多轮对话时再打开
+    memory:
+      enabled: false
+      compaction-enabled: false
+      compaction-trigger-messages: 30
+      compaction-keep-messages: 10
+
+    writing:
+      workspace: ./.agentscope/glasses-guide
+      timeout-seconds: 300
+      max-requirement-chars: 2000
