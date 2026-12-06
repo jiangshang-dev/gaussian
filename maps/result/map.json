@@ -1,0 +1,14 @@
+{
+  "synthetic": false,
+  "photoTrained": true,
+  "hallId": "server-trial",
+  "hallName": "服务器试训展厅",
+  "coordinate": "COLMAP / 3DGS 重建坐标，不是演示馆的东-上-北米制坐标",
+  "gaussians": 1441,
+  "featureDim": 16,
+  "files": {
+    "ply": "hall.ply",
+    "features": "features.bin"
+  },
+  "note": "hall.ply 来自这次训练。features.bin 只由点的位置生成，还不是 SuperPoint 特征。"
+}

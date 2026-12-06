@@ -1,5 +1,7 @@
 package com.heima.museum.web;
 
+import com.heima.museum.catalog.GaussianMapFiles;
+import com.heima.museum.catalog.GaussianMapStore;
 import com.heima.museum.dto.GuideRequest;
 import com.heima.museum.dto.GuideResponse;
 import com.heima.museum.dto.LocalizationResult;
@@ -9,6 +11,7 @@ import com.heima.museum.dto.SelfCheckCase;
 import com.heima.museum.dto.SimulateRequest;
 import com.heima.museum.service.GlassesGuideService;
 import com.heima.museum.service.MuseumLocalizationService;
+import lombok.AllArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -21,17 +24,14 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
+@AllArgsConstructor
 @RestController
 @RequestMapping("/api")
 public class MuseumController {
 
     private final MuseumLocalizationService localizationService;
     private final GlassesGuideService guideService;
-
-    public MuseumController(MuseumLocalizationService localizationService, GlassesGuideService guideService) {
-        this.localizationService = localizationService;
-        this.guideService = guideService;
-    }
+    private final GaussianMapStore gaussianMapStore;
 
     @GetMapping("/health")
     public Map<String, String> health() {
@@ -41,6 +41,11 @@ public class MuseumController {
     @GetMapping("/museum/map")
     public MuseumMapView map() {
         return localizationService.mapView();
+    }
+
+    @GetMapping("/museum/gaussian-map")
+    public GaussianMapFiles.Summary gaussianMap() {
+        return gaussianMapStore.summary();
     }
 
     @PostMapping("/localize/simulate")

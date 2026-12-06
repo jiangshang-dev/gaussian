@@ -1,6 +1,9 @@
 server:
   port: 8090
 
+museum:
+  gaussian-map-dir: maps/result
+
 spring:
   application:
     name: gaussian-museum
