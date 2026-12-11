@@ -105,6 +105,9 @@ public class GlassesGuideService {
             String message = ex.getMessage() == null ? "" : ex.getMessage();
             if (message.contains("image") || message.contains("multimodal") || message.contains("vision")
                     || message.contains("Invalid") || message.contains("不支持")) {
+                if (localization != null && localization.getCoordinates() != null && localization.getCoordinates().known()) {
+                    return new GuideResponse(localization.getAdvice(), "no-vision", null);
+                }
                 return new GuideResponse(
                         "摄像头已经接上，但这边配置的对话模型没有看图能力，所以我不能根据画面讲解。几何定位也不会把这帧硬安到某个展厅。",
                         "no-vision",

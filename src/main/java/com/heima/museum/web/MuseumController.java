@@ -1,6 +1,7 @@
 package com.heima.museum.web;
 
 import com.heima.museum.catalog.GaussianMapFiles;
+import com.heima.museum.localize.ColmapCaptureLibrary;
 import com.heima.museum.catalog.GaussianMapStore;
 import com.heima.museum.dto.GuideRequest;
 import com.heima.museum.dto.GuideResponse;
@@ -51,6 +52,23 @@ public class MuseumController {
     @PostMapping("/localize/simulate")
     public LocalizationResult simulate(@RequestBody SimulateRequest request) {
         return localizationService.simulate(request);
+    }
+
+    @GetMapping("/localize/registered")
+    public List<ColmapCaptureLibrary.View> registered() {
+        return localizationService.registeredViews();
+    }
+
+    @PostMapping("/localize/registered")
+    public LocalizationResult registered(@RequestParam("name") String name) {
+        return localizationService.registered(name);
+    }
+
+    @PostMapping("/localize/measure")
+    public ColmapCaptureLibrary.Measure measure(@RequestParam("name") String name,
+                                                @RequestParam("x") double x,
+                                                @RequestParam("y") double y) {
+        return localizationService.measure(name, x, y);
     }
 
     @PostMapping("/localize/frame")

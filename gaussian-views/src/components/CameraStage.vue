@@ -1,7 +1,8 @@
 <template>
   <div class="frame">
     <video ref="video" autoplay playsinline muted></video>
-    <div v-if="!ready" class="empty">
+    <img v-if="still" ref="stillImage" class="still" :src="still" alt="上传的展厅照片" @click="onStillClick" />
+    <div v-if="!ready && !still" class="empty">
       <p class="serif">眼镜看的就是摄像头里的画面</p>
       <p>人走到哪，画面就到哪。不需要点前后左右。</p>
     </div>
@@ -10,7 +11,8 @@
       <i class="corner tr"></i>
       <i class="corner bl"></i>
       <i class="corner br"></i>
-      <div class="reticle"></div>
+      <div v-if="!still" class="reticle"></div>
+      <div v-if="mark" class="mark" :style="{ left: mark.left + 'px', top: mark.top + 'px' }">{{ mark.text }}</div>
       <div class="chip">{{ chip }}</div>
       <p v-if="caption" class="caption">{{ caption }}</p>
     </div>
@@ -22,11 +24,15 @@ import { ref } from 'vue'
 
 defineProps({
   ready: { type: Boolean, default: false },
+  still: { type: String, default: '' },
+  mark: { type: Object, default: null },
   chip: { type: String, default: '等待摄像头' },
   caption: { type: String, default: '' }
 })
 
+const emit = defineEmits(['pick'])
 const video = ref(null)
+const stillImage = ref(null)
 let stream = null
 
 async function start() {
@@ -44,6 +50,18 @@ function stop() {
     stream = null
   }
   if (video.value) video.value.srcObject = null
+}
+
+function onStillClick(event) {
+  const img = stillImage.value
+  if (!img || !img.naturalWidth) return
+  const rect = img.getBoundingClientRect()
+  const localX = event.clientX - rect.left
+  const localY = event.clientY - rect.top
+  const scale = Math.max(rect.width / img.naturalWidth, rect.height / img.naturalHeight)
+  const pixelX = (localX + (img.naturalWidth * scale - rect.width) / 2) / scale
+  const pixelY = (localY + (img.naturalHeight * scale - rect.height) / 2) / scale
+  emit('pick', { pixelX, pixelY, localX, localY })
 }
 
 function capture() {
@@ -73,7 +91,30 @@ defineExpose({ start, stop, capture })
   background: #070605;
   box-shadow: inset 0 0 0 1px rgba(212, 180, 131, 0.35);
 }
-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #111; }
+video, .still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #111; }
+.still { cursor: crosshair; }
+.mark {
+  position: absolute;
+  z-index: 3;
+  transform: translate(-50%, calc(-100% - 10px));
+  padding: 4px 8px;
+  background: rgba(12, 10, 8, 0.86);
+  color: #f6edd9;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.mark::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -11px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid #e7c27a;
+  border-radius: 50%;
+  transform: translateX(-50%);
+}
 .empty {
   position: absolute;
   inset: 0;

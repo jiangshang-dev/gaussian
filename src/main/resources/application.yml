@@ -3,6 +3,7 @@ server:
 
 museum:
   gaussian-map-dir: maps/result
+  colmap-dir: maps/colmap
 
 spring:
   application:

@@ -11,6 +11,7 @@ import com.heima.museum.dto.LocalizationResult;
 import com.heima.museum.dto.MuseumMapView;
 import com.heima.museum.dto.SelfCheckCase;
 import com.heima.museum.dto.SimulateRequest;
+import com.heima.museum.localize.ColmapCaptureLibrary;
 import com.heima.museum.localize.FrameFeatureExtractor;
 import com.heima.museum.localize.LocalizationSelfCheck;
 import com.heima.museum.localize.Observation;
@@ -32,6 +33,11 @@ public class MuseumLocalizationService {
     private final ObservationSimulator simulator = new ObservationSimulator(map);
     private final VisualLocalizer localizer = new VisualLocalizer(map);
     private final FrameFeatureExtractor frames = new FrameFeatureExtractor();
+    private final ColmapCaptureLibrary captures;
+
+    public MuseumLocalizationService(ColmapCaptureLibrary captures) {
+        this.captures = captures;
+    }
 
     @PostConstruct
     void logSelfCheck() {
@@ -86,6 +92,10 @@ public class MuseumLocalizationService {
         if (bytes == null || bytes.length == 0) {
             throw new IllegalArgumentException("请上传一张 jpg 或 png");
         }
+        LocalizationResult known = captures.match(bytes);
+        if (known != null) {
+            return known;
+        }
         return withCoordinates(localizer.localize(frames.extract(new java.io.ByteArrayInputStream(bytes))));
     }
 
@@ -97,6 +107,18 @@ public class MuseumLocalizationService {
             result.setCoordinates(Coordinates.of(result.getPose().x(), result.getPose().y(), result.getPose().yaw()));
         }
         return result;
+    }
+
+    public List<ColmapCaptureLibrary.View> registeredViews() {
+        return captures.views();
+    }
+
+    public LocalizationResult registered(String name) {
+        return captures.localize(name);
+    }
+
+    public ColmapCaptureLibrary.Measure measure(String name, double pixelX, double pixelY) {
+        return captures.measure(name, pixelX, pixelY);
     }
 
     public List<SelfCheckCase> selfCheck() {

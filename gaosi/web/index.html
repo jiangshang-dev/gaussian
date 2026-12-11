@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#07080a">
+<title>休息区视觉定位</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #07080a; color: #f4f1ea; font-family: "Segoe UI", "PingFang SC", sans-serif; }
+  body { min-height: 100dvh; display: flex; justify-content: center; }
+  .app { width: min(100%, 440px); min-height: 100dvh; display: flex; flex-direction: column; }
+  .stage { position: relative; flex: 1; min-height: 0; background: #101216; overflow: hidden; }
+  .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #101216; }
+  .veil { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.45), transparent 28%, transparent 58%, rgba(0,0,0,.72)); pointer-events: none; }
+  .reticle { position: absolute; left: 50%; top: 46%; width: 84px; height: 84px; transform: translate(-50%, -50%); border: 1px solid rgba(255,255,255,.85); border-radius: 50%; pointer-events: none; }
+  .reticle:before, .reticle:after { content: ""; position: absolute; background: rgba(255,255,255,.85); }
+  .reticle:before { left: 50%; top: -10px; bottom: -10px; width: 1px; }
+  .reticle:after { top: 50%; left: -10px; right: -10px; height: 1px; }
+  .hint { position: absolute; left: 24px; right: 24px; top: 22%; text-align: center; font-size: 16px; line-height: 1.6; color: rgba(244,241,234,.86); }
+  header, footer { position: relative; z-index: 2; padding: 16px 18px calc(16px + env(safe-area-inset-bottom)); }
+  header { position: absolute; top: 0; left: 0; right: 0; padding-top: calc(14px + env(safe-area-inset-top)); display: flex; justify-content: space-between; align-items: baseline; }
+  .brand { font-size: 13px; letter-spacing: .18em; }
+  .state { font-size: 13px; color: #d7b56d; }
+  .state.ok { color: #9ddeaf; }
+  .state.bad { color: #e7a097; }
+  footer { background: rgba(7,8,10,.9); }
+  .nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+  .nums div { background: #16181d; border-radius: 10px; padding: 10px 12px; }
+  .nums span { display: block; font-size: 11px; letter-spacing: .12em; color: #9a948a; }
+  .nums b { display: block; margin-top: 4px; font-size: 22px; font-weight: 560; font-variant-numeric: tabular-nums; }
+  button { width: 100%; appearance: none; border: 0; border-radius: 999px; padding: 14px 16px; font-size: 16px; background: #f4f1ea; color: #16140f; }
+  button:disabled { opacity: .45; }
+  .note { margin: 10px 2px 0; font-size: 12px; line-height: 1.5; color: #9a948a; }
+</style>
+</head>
+<body>
+<div class="app">
+<div class="stage">
+  <video id="cam" autoplay muted playsinline></video>
+  <div class="veil"></div>
+  <div class="reticle"></div>
+  <div class="hint" id="hint">正在打开摄像头</div>
+  <header>
+    <div class="brand">休息区</div>
+    <div class="state" id="state">正在连接地图</div>
+  </header>
+</div>
+<footer>
+  <div class="nums">
+    <div><span>X</span><b id="x">—</b></div>
+    <div><span>Y</span><b id="y">—</b></div>
+    <div><span>Z</span><b id="z">—</b></div>
+  </div>
+  <button id="take" type="button" disabled>定位当前画面</button>
+  <div class="note" id="note">画面是摄像头实时预览。点一次，把当前这一帧拿去和休息区地图对照。坐标不是米，内点要达到 30。</div>
+</footer>
+</div>
+<script>
+const API = location.port === "8765" ? "" : "http://127.0.0.1:8765";
+const video = document.getElementById("cam");
+const hint = document.getElementById("hint");
+const state = document.getElementById("state");
+const note = document.getElementById("note");
+const take = document.getElementById("take");
+let mapReady = false;
+let cameraOn = false;
+let busy = false;
+
+function setState(text, kind) {
+  state.textContent = text;
+  state.className = "state" + (kind ? " " + kind : "");
+}
+function showNums(x, y, z) {
+  document.getElementById("x").textContent = x == null ? "—" : Number(x).toFixed(3);
+  document.getElementById("y").textContent = y == null ? "—" : Number(y).toFixed(3);
+  document.getElementById("z").textContent = z == null ? "—" : Number(z).toFixed(3);
+}
+function syncButton() {
+  take.disabled = busy || !cameraOn || !mapReady;
+}
+
+async function openCamera() {
+  if (!navigator.mediaDevices || !window.isSecureContext) {
+    hint.textContent = "这个地址不能开摄像头。请用 http://127.0.0.1:8765 打开。用局域网 IP 打开时，浏览器不允许实时摄像头。";
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: "environment" } }
+    });
+    video.srcObject = stream;
+    await video.play();
+    cameraOn = true;
+    hint.hidden = true;
+    syncButton();
+  } catch (error) {
+    hint.hidden = false;
+    hint.textContent = "摄像头没打开。请在浏览器里允许使用摄像头，然后刷新。";
+  }
+}
+
+async function refresh() {
+  try {
+    const data = await (await fetch(API + "/api/status")).json();
+    mapReady = !!data.ready;
+    setState(mapReady ? "地图已就绪" : "地图未就绪", mapReady ? "ok" : "bad");
+    const mapLine = mapReady
+      ? `${data.message} 已配准 ${data.registered} 张，三维点 ${data.points} 个。`
+      : data.message;
+    note.textContent = mapLine + " 画面保持实时。点「定位当前画面」才计算一次。坐标不是米，内点要达到 30。";
+  } catch (error) {
+    mapReady = false;
+    setState("定位服务未启动", "bad");
+    note.textContent = "摄像头可以先看。要出坐标，需要在 4090 上运行启动定位.bat，服务地址是 8765。";
+  }
+  syncButton();
+}
+
+function currentFrame() {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (!width || !height) return Promise.resolve(null);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d").drawImage(video, 0, 0, width, height);
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+}
+
+take.addEventListener("click", async () => {
+  const frame = await currentFrame();
+  if (!frame) return;
+  busy = true;
+  syncButton();
+  setState("正在对照地图", "");
+  try {
+    const response = await fetch(API + "/api/localize", {
+      method: "POST",
+      headers: { "Content-Type": "image/jpeg" },
+      body: frame
+    });
+    const data = await response.json();
+    showNums(data.x, data.y, data.z);
+    const extra = data.inliers == null ? "" : ` 内点 ${data.inliers}`;
+    setState((data.ok ? "定位成功" : "未定位") + extra, data.ok ? "ok" : "bad");
+    note.textContent = data.message || "";
+  } catch (error) {
+    setState("定位失败", "bad");
+    note.textContent = "这一帧没送出去。确认定位服务已经启动。";
+  }
+  busy = false;
+  syncButton();
+});
+
+openCamera();
+refresh();
+</script>
+</body>
+</html>

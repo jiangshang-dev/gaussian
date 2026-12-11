@@ -20,6 +20,17 @@
             <a-button v-if="!cameraOn" type="primary" block @click="openCamera">打开摄像头</a-button>
             <a-button v-else block @click="closeCamera">关闭摄像头</a-button>
             <a-button type="primary" block :disabled="!cameraOn" :loading="looking" @click="lookOnce">看一眼</a-button>
+            <a-select
+              v-if="registered.length"
+              v-model:value="registeredName"
+              :options="registeredOptions"
+              placeholder="选择一张已配准的展厅照片"
+            />
+            <a-button block :disabled="!registeredName" :loading="locatingRegistered" @click="locateRegistered">
+              给出这张照片的坐标
+            </a-button>
+            <a-button block :loading="uploading" @click="pickUpload">上传展厅照片</a-button>
+            <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp" hidden @change="uploadFrame" />
             <div class="row">
               <span>戴上后每隔几秒再看</span>
               <a-switch v-model:checked="autoLook" :disabled="!cameraOn" />
@@ -62,7 +73,7 @@
         </aside>
 
         <section class="stage">
-          <CameraStage ref="camera" :ready="cameraOn" :chip="chip" :caption="guideText" />
+          <CameraStage ref="camera" :ready="cameraOn" :still="still" :mark="mark" :chip="chip" :caption="guideText" @pick="measurePoint" />
         </section>
 
         <aside class="side">
@@ -111,6 +122,18 @@ const guideText = ref('')
 const guideSource = ref('')
 const checkOpen = ref(false)
 const checks = ref([])
+const registered = ref([])
+const registeredName = ref('')
+const locatingRegistered = ref(false)
+const uploading = ref(false)
+const fileInput = ref(null)
+const still = ref('')
+const referenceImage = ref('')
+const mark = ref(null)
+const registeredOptions = computed(() => registered.value.map((item) => ({
+  value: item.name,
+  label: `${item.label} · y ${item.y}`
+})))
 const pose = reactive({ x: 6.2, y: 4.5, yaw: 0 })
 const lighting = ref('normal')
 const personRatio = ref(0)
@@ -120,12 +143,17 @@ const blur = ref(0)
 const lightOptions = Object.entries(LIGHTS).map(([value, item]) => ({ label: item.label, value }))
 const light = computed(() => LIGHTS[lighting.value])
 const yawDeg = computed(() => Math.round(pose.yaw * 180 / Math.PI))
-const placedPose = computed(() => result.value && result.value.pose ? result.value.pose : null)
+const placedPose = computed(() => {
+  if (!result.value || !result.value.pose || result.value.hallId === 'server-trial') return null
+  return result.value.pose
+})
 const activeId = computed(() => result.value && result.value.artifact ? result.value.artifact.id : '')
 const sourceLabel = computed(() => {
   if (guideSource.value === 'agent') return '模型在看画面'
   if (guideSource.value === 'no-vision') return '模型不能看图'
   if (guideSource.value === 'rehearsal') return '算法演练'
+  if (guideSource.value === 'colmap') return '重建坐标'
+  if (guideSource.value === 'upload') return '上传照片'
   return guideSource.value
 })
 const chip = computed(() => {
@@ -139,6 +167,9 @@ const chip = computed(() => {
   return '不在已建图的展厅，没有坐标'
 })
 const mapHint = computed(() => {
+  if (result.value?.hallId === 'server-trial' && result.value.coordinates?.known) {
+    return '坐标来自 COLMAP 重建，不是这块演示平面图上的位置，所以图上不标点。'
+  }
   if (placedPose.value && result.value?.hallName) return `几何定位落在${result.value.hallName}`
   return '摄像头这帧还对不上已建好的展厅地图，所以图上不标一个假位置。'
 })
@@ -151,8 +182,55 @@ const columns = [
   { title: '通过', dataIndex: 'pass', width: 70, customRender: ({ text }) => text ? '是' : '否' }
 ]
 
+function pickUpload() {
+  fileInput.value?.click()
+}
+
+async function measurePoint(point) {
+  if (!referenceImage.value) {
+    message.warning('先上传一张已经配准的展厅照片，再在画面上点位置')
+    return
+  }
+  try {
+    const { data } = await api.post('/localize/measure', null, {
+      params: { name: referenceImage.value, x: point.pixelX, y: point.pixelY }
+    })
+    mark.value = { left: point.localX, top: point.localY, text: data.text }
+  } catch (error) {
+    message.error(error.response?.data?.message || '这个位置量不出来')
+  }
+}
+
+async function uploadFrame(event) {
+  const file = event.target.files && event.target.files[0]
+  event.target.value = ''
+  if (!file) return
+  uploading.value = true
+  if (still.value) URL.revokeObjectURL(still.value)
+  still.value = URL.createObjectURL(file)
+  closeCamera()
+  try {
+    const form = new FormData()
+    form.append('file', file, file.name)
+    const { data } = await api.post('/localize/frame', form)
+    result.value = data
+    guideText.value = data.advice || ''
+    guideSource.value = 'upload'
+    referenceImage.value = data.referenceImage || ''
+    mark.value = null
+  } catch (error) {
+    message.error(error.response?.data?.message || error.message || '这张照片没定位成功')
+  } finally {
+    uploading.value = false
+  }
+}
+
 async function openCamera() {
   try {
+    if (still.value) {
+      URL.revokeObjectURL(still.value)
+      still.value = ''
+    }
     await camera.value.start()
     cameraOn.value = true
   } catch (error) {
@@ -250,6 +328,23 @@ async function rehearse() {
   }
 }
 
+async function locateRegistered() {
+  if (!registeredName.value || locatingRegistered.value) return
+  locatingRegistered.value = true
+  try {
+    const { data } = await api.post('/localize/registered', null, { params: { name: registeredName.value } })
+    result.value = data
+    guideText.value = data.advice || ''
+    guideSource.value = 'colmap'
+    referenceImage.value = ''
+    mark.value = null
+  } catch (error) {
+    message.error(error.response?.data?.message || '这张照片还没有坐标')
+  } finally {
+    locatingRegistered.value = false
+  }
+}
+
 async function runCheck() {
   try {
     const { data } = await api.get('/localize/self-check')
@@ -275,6 +370,9 @@ onMounted(async () => {
     online.value = health.data.status === 'ok'
     const mapRes = await api.get('/museum/map')
     map.value = mapRes.data
+    const known = await api.get('/localize/registered')
+    registered.value = known.data || []
+    if (registered.value.length) registeredName.value = registered.value[Math.floor(registered.value.length / 2)].name
   } catch (error) {
     online.value = false
     message.warning('后端还没起来。先启动 gaussian，端口 8090。')
@@ -284,6 +382,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearInterval(timer)
   camera.value?.stop()
+  if (still.value) URL.revokeObjectURL(still.value)
   window.speechSynthesis?.cancel()
 })
 </script>
@@ -314,6 +413,7 @@ main {
 h2 { margin: 8px 0; font-size: 14px; letter-spacing: 0.08em; color: #e7c27a; font-weight: 600; }
 .hint { margin: 0 0 10px; color: rgba(243, 234, 216, 0.62); font-size: 12px; line-height: 1.6; }
 .actions, .move { display: flex; flex-direction: column; gap: 8px; }
+.actions :deep(.ant-select) { width: 100%; }
 .move { display: grid; grid-template-columns: 1fr 1fr; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
 .ask { margin-top: 12px; }

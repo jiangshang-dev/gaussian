@@ -30,6 +30,8 @@ public class LocalizationResult {
     private List<Stage> stages;
     private Strategy strategy;
     private String advice;
+    /** 配准到的重建照片，例如 img_035.jpg。没有配准时为空。 */
+    private String referenceImage;
     private Double positionError;
     private Double yawErrorDeg;
 

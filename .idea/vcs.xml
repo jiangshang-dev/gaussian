@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="VcsDirectoryMappings">
+    <mapping directory="$PROJECT_DIR$" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/github-demo/Hierarchical-Localization" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/github-demo/Hierarchical-Localization/third_party/SuperGluePretrainedNetwork" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/github-demo/LightGlue" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/github-demo/SplatLoc" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/github-demo/SuperGluePretrainedNetwork" vcs="Git" />
+  </component>
+</project>

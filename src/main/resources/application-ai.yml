@@ -6,7 +6,7 @@ agentscope:
   ai:
     llm:
       base-url: ${AI_BASE_URL:https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1}
-      api-key: ${AI_API_KEY:sk-sp-H.XMLRH.3bV8.MEUCIQC0szblwbLn6SWZp3UQuGbhHdplNK9chBhjTN7q1RrA0AIgbuXuTQNrBnq12XrvzikSaBoRk9kqr4WYPNg3Tdt9lbQ}
+      api-key: ${AI_API_KEY:sk-sp-H.XMLRH.o25o.MEUCIA2BF6HSEwmILLOcOsc9D3f7Z7HAgfFhIQ5nucq0366XAiEA_xFshkg89vewXkkFkPrVTvzIWiuqV8uzJWfWjeTRLBk}
       model-name: ${AI_MODEL:qwen4-max}
       stream: true
       temperature: 0.8
@@ -16,7 +16,7 @@ agentscope:
     # api-key 留空时自动复用上面 LLM 的 key
     image:
       base-url: ${IMAGE_BASE_URL:https://token-plan.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation}
-      api-key: ${IMAGE_API_KEY:sk-sp-H.XMLRH.3bV8.MEUCIQC0szblwbLn6SWZp3UQuGbhHdplNK9chBhjTN7q1RrA0AIgbuXuTQNrBnq12XrvzikSaBoRk9kqr4WYPNg3Tdt9lbQ}
+      api-key: ${IMAGE_API_KEY:sk-sp-H.XMLRH.o25o.MEUCIA2BF6HSEwmILLOcOsc9D3f7Z7HAgfFhIQ5nucq0366XAiEA_xFshkg89vewXkkFkPrVTvzIWiuqV8uzJWfWjeTRLBk}
       model-name: ${IMAGE_MODEL:wan2.7-image-pro}
       size: ${IMAGE_SIZE:1664*928}
       candidate-count: 4
