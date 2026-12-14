@@ -8,19 +8,23 @@
   python localize_server.py --map D:\\facefusion\\museum\\office_kit2
 """
 import argparse
+import io
 import json
 import math
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
 MIN_INLIERS = 30
-QUERY_NAME = "live.jpg"
 FEATURE_H5 = "feats-superpoint-n4096-r1024.h5"
 MAX_BYTES = 20 * 1024 * 1024
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / "web" / "index.html"
+# 先跟最近的几张对照，不够再加。不要每帧跟整张地图全比。
+REF_STAGES = (8, 16, 24)
+RESIZE_MAX = 1024
 
 LOCK = threading.Lock()
 STATE = {
@@ -41,6 +45,76 @@ def kit_from(path: Path):
     if (path / "sfm").is_dir() and (path / FEATURE_H5).is_file():
         return path.parent, path
     return None
+
+
+def image_center(image):
+    import numpy as np
+
+    if hasattr(image, "projection_center"):
+        try:
+            return np.asarray(image.projection_center(), dtype=np.float64)
+        except Exception:
+            pass
+    pose = image.cam_from_world()
+    rotation = pose.rotation.matrix()
+    translation = np.asarray(pose.translation, dtype=np.float64)
+    return -rotation.T @ translation
+
+
+def load_engine(model, features):
+    import h5py
+    import numpy as np
+    import torch
+    from hloc import extractors, matchers
+    from hloc.utils.base_model import dynamic_load
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    extractor = dynamic_load(extractors, "superpoint")(
+        {"name": "superpoint", "nms_radius": 3, "max_keypoints": 4096}
+    ).eval().to(device)
+    matcher = dynamic_load(matchers, "lightglue")(
+        {
+            "name": "lightglue",
+            "features": "superpoint",
+            "depth_confidence": 0.95,
+            "width_confidence": 0.99,
+        }
+    ).eval().to(device)
+
+    db = {}
+    centers = {}
+    with h5py.File(features, "r") as handle:
+        for image in model.images.values():
+            name = image.name
+            if name not in handle:
+                continue
+            group = handle[name]
+            keypoints = np.asarray(group["keypoints"], dtype=np.float32)
+            descriptors = np.asarray(group["descriptors"], dtype=np.float32)
+            size = np.asarray(group["image_size"])
+            p3d = np.array(
+                [p.point3D_id if p.has_point3D() else -1 for p in image.points2D],
+                dtype=np.int64,
+            )
+            if len(p3d) != len(keypoints):
+                continue
+            db[name] = {
+                "keypoints": torch.from_numpy(keypoints).to(device),
+                "descriptors": torch.from_numpy(descriptors).to(device),
+                "width": int(size[0]),
+                "height": int(size[1]),
+                "p3d": p3d,
+            }
+            centers[name] = image_center(image)
+    if not db:
+        raise RuntimeError("特征文件里没有能用的建图照片")
+    return {
+        "device": device,
+        "extractor": extractor,
+        "matcher": matcher,
+        "db": db,
+        "centers": centers,
+    }
 
 
 def load_map(map_dir: Path):
@@ -67,30 +141,36 @@ def load_map(map_dir: Path):
     camera = model.cameras[image.camera_id]
     model_name = camera.model.name if hasattr(camera.model, "name") else str(camera.model)
     params = " ".join(str(float(x)) for x in camera.params)
+    try:
+        engine = load_engine(model, features)
+    except Exception as error:
+        STATE["message"] = f"特征模型没装上。请在 4090 的 gaussian 环境里启动。{error}"
+        return
     MAP.update(
         kit=kit,
         output=output,
         sfm=sfm,
         features=features,
         model=model,
-        db_names=sorted(img.name for img in model.images.values()),
+        db_names=sorted(engine["db"]),
+        camera=camera,
         camera_spec=f"{model_name} {camera.width} {camera.height} {params}",
         width=int(camera.width),
         height=int(camera.height),
+        last_center=None,
+        **engine,
     )
     STATE.update(
         ready=True,
         message="休息区地图已载入。用手机 1 倍主摄，竖着拍建过图的位置。",
-        registered=len(model.images),
+        registered=len(engine["db"]),
         points=int(model.num_points3D()),
         width=int(camera.width),
         height=int(camera.height),
     )
 
 
-def fit_query(raw: bytes, width: int, height: int) -> bytes:
-    import io
-
+def fit_query(raw: bytes, width: int, height: int):
     from PIL import Image, ImageOps
 
     image = Image.open(io.BytesIO(raw))
@@ -105,19 +185,117 @@ def fit_query(raw: bytes, width: int, height: int) -> bytes:
         new_h = int(round(w / target))
         top = (h - new_h) // 2
         image = image.crop((0, top, w, top + new_h))
-    resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
-    image = image.resize((width, height), resample)
-    out = io.BytesIO()
-    image.save(out, "JPEG", quality=92)
-    return out.getvalue()
+    resample = getattr(getattr(Image, "Resampling", Image), "BILINEAR")
+    return image.resize((width, height), resample)
 
 
-def camera_center(qw, qx, qy, qz, tx, ty, tz):
+def extract_query(image):
+    import cv2
+    import numpy as np
+    import torch
+
+    gray = np.asarray(image.convert("L"), dtype=np.float32)
+    original = np.array([gray.shape[1], gray.shape[0]], dtype=np.float32)
+    if max(original) > RESIZE_MAX:
+        scale = RESIZE_MAX / max(original)
+        size = (int(round(original[0] * scale)), int(round(original[1] * scale)))
+        gray = cv2.resize(gray, size, interpolation=cv2.INTER_AREA)
+    tensor = torch.from_numpy(gray / 255.0)[None, None].to(MAP["device"])
+    with torch.inference_mode():
+        pred = MAP["extractor"]({"image": tensor})
+    keypoints = pred["keypoints"][0]
+    descriptors = pred["descriptors"][0]
+    size = np.array([gray.shape[1], gray.shape[0]], dtype=np.float32)
+    scales = torch.as_tensor(original / size, device=keypoints.device, dtype=keypoints.dtype)
+    keypoints = (keypoints + 0.5) * scales - 0.5
+    return keypoints, descriptors, original.astype(int)
+
+
+def pick_refs(count):
+    import numpy as np
+
+    names = MAP["db_names"]
+    if count >= len(names):
+        return list(names)
+    center = MAP.get("last_center")
+    if center is None:
+        index = np.linspace(0, len(names) - 1, count, dtype=int)
+        return [names[i] for i in index]
+    order = sorted(names, key=lambda name: float(np.linalg.norm(MAP["centers"][name] - center)))
+    return order[:count]
+
+
+def match_refs(keypoints, descriptors, size, names, seen):
+    import torch
+
+    extra = []
+    matcher = MAP["matcher"]
+    device = MAP["device"]
+    qk = keypoints[None]
+    qd = descriptors[None]
+    image0 = torch.empty((1, 1, int(size[1]), int(size[0])), device=device)
+    with torch.inference_mode():
+        for name in names:
+            if name in seen:
+                continue
+            db = MAP["db"][name]
+            pred = matcher(
+                {
+                    "image0": image0,
+                    "keypoints0": qk,
+                    "descriptors0": qd,
+                    "image1": torch.empty((1, 1, db["height"], db["width"]), device=device),
+                    "keypoints1": db["keypoints"][None],
+                    "descriptors1": db["descriptors"][None],
+                }
+            )
+            matches0 = pred["matches0"][0].detach().cpu().numpy()
+            extra.append((name, matches0))
+            seen.add(name)
+    return extra
+
+
+def pose_from_matches(keypoints, pairs):
     import numpy as np
     import pycolmap
 
-    rotation = pycolmap.Rotation3d(np.array([qx, qy, qz, qw])).matrix()
-    center = -rotation.T @ np.array([tx, ty, tz])
+    points2d = []
+    points3d = []
+    num_matches = 0
+    kpts = keypoints.detach().cpu().numpy()
+    model = MAP["model"]
+    for name, matches0 in pairs:
+        p3d = MAP["db"][name]["p3d"]
+        for index, mapped in enumerate(matches0):
+            if mapped < 0:
+                continue
+            mapped = int(mapped)
+            if mapped >= len(p3d):
+                continue
+            point_id = int(p3d[mapped])
+            if point_id < 0:
+                continue
+            num_matches += 1
+            points2d.append(kpts[index] + 0.5)
+            points3d.append(model.points3D[point_id].xyz)
+    if len(points2d) < MIN_INLIERS:
+        return None, num_matches
+    ret = pycolmap.estimate_and_refine_absolute_pose(
+        np.asarray(points2d, dtype=np.float64),
+        np.asarray(points3d, dtype=np.float64),
+        MAP["camera"],
+        estimation_options={"ransac": {"max_error": 12}},
+    )
+    return ret, num_matches
+
+
+def pose_center(ret):
+    import numpy as np
+
+    pose = ret["cam_from_world"]
+    rotation = pose.rotation.matrix()
+    translation = np.asarray(pose.translation, dtype=np.float64)
+    center = -rotation.T @ translation
     forward = rotation.T @ np.array([0.0, 0.0, 1.0])
     yaw = math.degrees(math.atan2(float(forward[0]), float(forward[2])))
     return [float(v) for v in center], yaw
@@ -126,48 +304,33 @@ def camera_center(qw, qx, qy, qz, tx, ty, tz):
 def localize(raw: bytes):
     if not STATE["ready"]:
         return {"ok": False, "message": STATE["message"]}
+    started = time.perf_counter()
     try:
-        jpeg = fit_query(raw, MAP["width"], MAP["height"])
+        image = fit_query(raw, MAP["width"], MAP["height"])
     except Exception as error:
         return {"ok": False, "message": f"这张图打不开，请用页面上的拍照。{error}"}
 
-    work = MAP["output"] / "live"
-    work.mkdir(parents=True, exist_ok=True)
-    (work / QUERY_NAME).write_bytes(jpeg)
-    (work / "queries.txt").write_text(
-        f"{QUERY_NAME} {MAP['camera_spec']}\n", encoding="utf-8"
-    )
+    keypoints, descriptors, size = extract_query(image)
+    seen = set()
+    pairs = []
+    ret = None
+    matched = 0
+    inliers = 0
+    for count in REF_STAGES:
+        names = pick_refs(count)
+        pairs.extend(match_refs(keypoints, descriptors, size, names, seen))
+        ret, matched = pose_from_matches(keypoints, pairs)
+        inliers = 0 if not ret else int(ret.get("num_inliers", 0) or 0)
+        if inliers >= MIN_INLIERS:
+            break
 
-    import h5py
-    from hloc import extract_features, localize_sfm, match_features, pairs_from_exhaustive
-
-    with h5py.File(MAP["features"], "a") as handle:
-        if QUERY_NAME in handle:
-            del handle[QUERY_NAME]
-
-    conf = extract_features.confs["superpoint_aachen"]
-    matcher = match_features.confs["superpoint+lightglue"]
-    extract_features.main(conf, work, feature_path=MAP["features"], image_list=[QUERY_NAME])
-    pairs = work / "pairs-live.txt"
-    pairs_from_exhaustive.main(pairs, image_list=[QUERY_NAME], ref_list=MAP["db_names"])
-    matches = work / "matches-live.h5"
-    match_features.main(matcher, pairs, MAP["features"], matches=matches, overwrite=True)
-    poses = work / "poses-live.txt"
-    localize_sfm.main(MAP["model"], work / "queries.txt", pairs, MAP["features"], matches, poses)
-
-    import pickle
-
-    with open(f"{poses}_logs.pkl", "rb") as handle:
-        logs = pickle.load(handle)
-    log = logs.get("loc", {}).get(QUERY_NAME, {})
-    ret = log.get("PnP_ret") or {}
-    inliers = int(ret.get("num_inliers", 0) or 0)
-    matched = int(log.get("num_matches", 0) or 0)
+    elapsed = time.perf_counter() - started
     result = {
         "ok": inliers >= MIN_INLIERS,
         "inliers": inliers,
         "matches": matched,
         "min_inliers": MIN_INLIERS,
+        "seconds": round(elapsed, 2),
         "x": None,
         "y": None,
         "z": None,
@@ -179,21 +342,14 @@ def localize(raw: bytes):
             "站在休息区里已经拍过的位置，用 1 倍主摄再拍一张。"
         )
         return result
-
-    center = None
-    for line in poses.read_text(encoding="utf-8").splitlines():
-        name, *values = line.split()
-        if name != QUERY_NAME or len(values) != 7:
-            continue
-        qw, qx, qy, qz, tx, ty, tz = map(float, values)
-        center, yaw = camera_center(qw, qx, qy, qz, tx, ty, tz)
-        result["yaw"] = round(yaw, 1)
-    if center is None:
-        result["ok"] = False
-        result["message"] = "定位没有写出坐标"
-        return result
+    center, yaw = pose_center(ret)
+    MAP["last_center"] = center
+    result["yaw"] = round(yaw, 1)
     result["x"], result["y"], result["z"] = [round(v, 3) for v in center]
-    result["message"] = "定位成功。这是休息区地图的重建坐标，不是米。"
+    result["message"] = (
+        f"定位成功。对照 {len(seen)} 张建图照片，耗时 {elapsed:.1f} 秒。"
+        "这是休息区地图的重建坐标，不是米。"
+    )
     return result
 
 

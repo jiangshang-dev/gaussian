@@ -35,8 +35,25 @@ OUT = KIT / "output"
 SFM = OUT / "sfm"
 VIS = OUT / "vis"
 MIN_INLIERS = 30
-EXHAUSTIVE_LIMIT = 80
-SEQUENTIAL_WINDOW = 12
+# 300 张以内全配对。221 张大约 2.4 万对，4090 上匹配多几分钟，
+# 但小步连拍能对上更远的一张，视线夹角才够起步；走回原点也能接上。
+EXHAUSTIVE_LIMIT = 300
+SEQUENTIAL_WINDOW = 25
+SEQUENTIAL_STRIDES = (40, 80)
+# 默认起步要大约 16 度、100 个内点。室内小步走达不到，会直接 0 张配准。
+MAPPER_OPTIONS = {
+    "min_model_size": 3,
+    "init_num_trials": 400,
+    "mapper": {
+        "init_min_num_inliers": 40,
+        "init_min_tri_angle": 4.0,
+        "init_max_forward_motion": 0.98,
+        "init_max_reg_trials": 3,
+        "abs_pose_min_num_inliers": 25,
+        "filter_min_tri_angle": 1.0,
+        "max_reg_trials": 5,
+    },
+}
 
 FEATURE_CONF = extract_features.confs["superpoint_aachen"]
 MATCHER_CONF = match_features.confs["superpoint+lightglue"]
@@ -51,10 +68,7 @@ def build_map():
     print(f"\n=== 1. 建图：{len(names)} 张照片 ===")
     pairs = OUT / "pairs-mapping.txt"
     features = extract_features.main(FEATURE_CONF, MAPPING, OUT)
-    if len(names) <= EXHAUSTIVE_LIMIT:
-        pairs_from_exhaustive.main(pairs, image_list=names)
-    else:
-        sequential_pairs(names, pairs)
+    write_mapping_pairs(names, pairs)
     matches = match_features.main(MATCHER_CONF, pairs, FEATURE_CONF["output"], OUT)
     model = reconstruction.main(
         SFM,
@@ -64,9 +78,13 @@ def build_map():
         matches,
         camera_mode=pycolmap.CameraMode.SINGLE,
         image_options={"camera_model": "OPENCV"},
+        mapper_options=MAPPER_OPTIONS,
     )
     if model is None:
-        raise SystemExit("建图失败：没有任何照片配准成功。照片之间重叠太少。")
+        raise SystemExit(
+            "建图失败：没有一对照片达到起步条件（内点够、视线夹角够）。"
+            "日志在 output\\sfm\\colmap.LOG.*"
+        )
     registered = sorted(img.name for img in model.images.values())
     missing = sorted(set(names) - set(registered))
     print(f"配准成功 {len(registered)}/{len(names)} 张，三维点 {model.num_points3D()} 个")
@@ -76,15 +94,25 @@ def build_map():
     return model, features
 
 
-def sequential_pairs(names, path):
-    """照片按拍摄顺序命名，只和后面 SEQUENTIAL_WINDOW 张配对，避免几万对全配对。"""
-    pairs = [
-        (names[i], names[j])
-        for i in range(len(names))
-        for j in range(i + 1, min(i + 1 + SEQUENTIAL_WINDOW, len(names)))
-    ]
-    path.write_text("\n".join(f"{a} {b}" for a, b in pairs), encoding="utf-8")
-    print(f"顺序配对 {len(pairs)} 对（每张和后面 {SEQUENTIAL_WINDOW} 张）")
+def write_mapping_pairs(names, path):
+    if len(names) <= EXHAUSTIVE_LIMIT:
+        pairs_from_exhaustive.main(path, image_list=names)
+        count = len(names) * (len(names) - 1) // 2
+        print(f"全配对 {count} 对")
+        return
+    pairs = set()
+    for i, name in enumerate(names):
+        for j in range(i + 1, min(i + 1 + SEQUENTIAL_WINDOW, len(names))):
+            pairs.add((name, names[j]))
+        for step in SEQUENTIAL_STRIDES:
+            j = i + step
+            if j < len(names):
+                pairs.add((name, names[j]))
+    for a in names[:15]:
+        for b in names[-15:]:
+            pairs.add((a, b))
+    path.write_text("\n".join(f"{a} {b}" for a, b in sorted(pairs)), encoding="utf-8")
+    print(f"顺序配对 {len(pairs)} 对（后 {SEQUENTIAL_WINDOW} 张，再加更远的几张和首尾）")
 
 
 def export_points(model, path):
@@ -206,6 +234,7 @@ def main():
     parser.add_argument("--steps", type=int, default=0, help="0 = 按配准照片数自动定")
     parser.add_argument("--train_only", action="store_true", help="沿用 output 里已建好的地图，只重新训练高斯")
     parser.add_argument("--localize_only", action="store_true", help="沿用已建好的地图，只给 queries 里的新照片算坐标")
+    parser.add_argument("--reconstruct_only", action="store_true", help="沿用已算好的特征和匹配，只重新建图")
     args = parser.parse_args()
 
     if args.localize_only:
@@ -232,9 +261,15 @@ def main():
         print(f"\n高斯模型 {OUT}\\gsplat\\point_cloud.ply   拖进 https://superspl.at/editor")
         return
 
-    if OUT.exists():
-        shutil.rmtree(OUT)
-    OUT.mkdir(parents=True)
+    feature_path = OUT / (FEATURE_CONF["output"] + ".h5")
+    if args.reconstruct_only:
+        if not feature_path.is_file() or not (OUT / "pairs-mapping.txt").is_file():
+            raise SystemExit("没有已算好的特征和配对。请运行 一键运行.bat")
+        print("沿用已有特征和匹配，只重新建图")
+    else:
+        if OUT.exists():
+            shutil.rmtree(OUT)
+        OUT.mkdir(parents=True)
 
     model, features = build_map()
     draw_map(model)
