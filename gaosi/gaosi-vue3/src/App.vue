@@ -4,13 +4,18 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 const SERVER = "http://10.100.77.104:8765";
 const secure = window.isSecureContext;
 const videoRef = ref(null);
-const hint = ref(secure ? "点下面按钮，用后置摄像头一直定位。" : "请改用 https 打开这个页面，浏览器才允许直接使用摄像头。");
+const hint = ref(
+  secure
+    ? "点下面按钮，用后置摄像头一直定位。"
+    : "请用 https 打开这个页面，例如 https://192.168.106.125:5174 。浏览器才允许网页直接开摄像头。",
+);
 const statusText = ref("正在连接地图");
 const statusKind = ref("");
 const note = ref(`正在连接 ${SERVER}`);
 const x = ref(null);
 const y = ref(null);
 const z = ref(null);
+const elapsed = ref(null);
 const mapReady = ref(false);
 const phase = ref("idle");
 const busy = ref(false);
@@ -27,6 +32,10 @@ const buttonDisabled = computed(() => !secure);
 
 function textOf(value) {
   return value == null ? "—" : Number(value).toFixed(3);
+}
+
+function timeOf(value) {
+  return value == null ? "—" : Number(value).toFixed(1);
 }
 
 async function refresh() {
@@ -99,6 +108,7 @@ async function localize(blob) {
   busy.value = true;
   statusText.value = "正在对照地图";
   statusKind.value = "";
+  const started = performance.now();
   try {
     const response = await fetch("/api/localize", {
       method: "POST",
@@ -106,16 +116,19 @@ async function localize(blob) {
       body: blob,
     });
     const data = await response.json();
+    elapsed.value = (performance.now() - started) / 1000;
     x.value = data.x;
     y.value = data.y;
     z.value = data.z;
     const extra = data.inliers == null ? "" : ` 内点 ${data.inliers}`;
-    statusText.value = (data.ok ? "定位成功" : "未定位") + extra;
+    const timeText = ` 耗时 ${elapsed.value.toFixed(1)} 秒`;
+    statusText.value = (data.ok ? "定位成功" : "未定位") + extra + timeText;
     statusKind.value = data.ok ? "ok" : "bad";
     note.value = `${data.message || ""} 摄像头保持开着，这一帧算完会自动用当前画面再算。`;
   } catch {
+    elapsed.value = (performance.now() - started) / 1000;
     statusKind.value = "bad";
-    statusText.value = "定位失败";
+    statusText.value = `定位失败 耗时 ${elapsed.value.toFixed(1)} 秒`;
     note.value = "这一帧没送到服务器。摄像头还开着，会再试。";
   }
   busy.value = false;
@@ -165,6 +178,7 @@ onBeforeUnmount(() => {
         <div><span>X</span><b>{{ textOf(x) }}</b></div>
         <div><span>Y</span><b>{{ textOf(y) }}</b></div>
         <div><span>Z</span><b>{{ textOf(z) }}</b></div>
+        <div><span>耗时 · 秒</span><b>{{ timeOf(elapsed) }}</b></div>
       </div>
       <button type="button" :disabled="buttonDisabled" @click="onButton">{{ buttonText }}</button>
       <p class="note">{{ note }}</p>
@@ -193,10 +207,10 @@ header { position: absolute; top: 0; left: 0; right: 0; padding-top: calc(14px +
 .state.ok { color: #9ddeaf; }
 .state.bad { color: #e7a097; }
 footer { background: rgba(7,8,10,.92); }
-.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
 .nums div { background: #16181d; border-radius: 10px; padding: 10px 12px; }
 .nums span { display: block; font-size: 11px; letter-spacing: .12em; color: #9a948a; }
-.nums b { display: block; margin-top: 4px; font-size: 22px; font-weight: 560; font-variant-numeric: tabular-nums; }
+.nums b { display: block; margin-top: 4px; font-size: 18px; font-weight: 560; font-variant-numeric: tabular-nums; }
 button { width: 100%; appearance: none; border: 0; border-radius: 999px; padding: 14px 16px; font-size: 16px; background: #f4f1ea; color: #16140f; }
 button:disabled { opacity: .45; }
 .note { margin: 10px 2px 0; font-size: 12px; line-height: 1.5; color: #9a948a; }
