@@ -1,0 +1,227 @@
+休息区视觉定位：部署和接口
+
+服务只做一件事：收一张 JPEG，对照已经建好的地图，返回这一帧相机在地图里的位置。
+高斯点云只负责把房间画出来，不参与这个接口。
+
+
+一、部署需要什么
+
+定位服务和网页是两台机器上的两个程序。
+
+1. 定位服务，必须跑在 NVIDIA 显卡的 Windows 上
+   现在用的是 4090，地址 10.100.77.104，端口 8765。
+   Mac 和没有 CUDA 的机器不能跑这个脚本。
+
+   软件：
+     conda 环境 gaussian
+     Python 3.10
+     torch 2.4.1+cu124，并且 torch.cuda.is_available() 为 True
+     同环境里还要有 hloc、lightglue、pycolmap、numpy、h5py、Pillow、opencv（import cv2）
+     解释器路径：C:\Users\95486\.conda\envs\gaussian\python.exe
+
+   地图目录（启动参数 --map 指向套件根目录，不是 gaosi 目录）：
+     D:\facefusion\museum\office_kit2\output\sfm\
+         至少要有 cameras.bin、images.bin、points3D.bin
+     D:\facefusion\museum\office_kit2\output\feats-superpoint-n4096-r1024.h5
+         建图时 SuperPoint 抽出的特征，必须和上面的 sfm 是同一次结果
+   换地图就换 --map，不要覆盖正在使用的那一份。
+
+   程序文件放在：
+     D:\facefusion\museum\office_kit2\gaosi\localize_server.py
+     D:\facefusion\museum\office_kit2\gaosi\启动定位.bat
+
+2. 网页，跑在打开摄像头的那台电脑上
+   目录：gaosi/gaosi-vue3
+   需要 Node.js，依赖见 package.json（vue、vite）。
+   手机要用实时摄像头，页面必须是 https。证书在 gaosi-vue3/certs/，
+   证书的 SAN 要包含手机实际打开的那个 IP，例如 192.168.106.125。
+   用 http://局域网IP 打开时，浏览器不允许网页直接开摄像头。
+
+   网页自己不算坐标。vite.config.js 把浏览器的 /api 转到定位服务：
+     /api  ->  http://10.100.77.104:8765
+   这样手机页面是 https，请求由开发机转发到 4090 的 http，浏览器不会拦混合内容。
+   前端如果部署成独立站点，不要在 https 页面里直接请求 http://10.100.77.104:8765，
+   要在自己的服务端做同样的反向代理。
+
+
+二、怎么启动
+
+4090 上：
+  把 localize_server.py 拷到 D:\facefusion\museum\office_kit2\gaosi\
+  关掉旧的黑窗口，双击 启动定位.bat。
+  也可以手动：
+    C:\Users\95486\.conda\envs\gaussian\python.exe localize_server.py --map D:\facefusion\museum\office_kit2
+  可选参数：
+    --host  默认 0.0.0.0，手机和别的机器才能访问
+    --port  默认 8765
+  黑窗口第一行应是「休息区地图已载入」，并打印配准张数和三维点数。
+  窗口要一直开着。出现 name 'xxx' is not defined，说明拷上去的 py 不是这一份。
+
+检查服务：
+  curl http://127.0.0.1:8765/api/status
+  或 curl http://10.100.77.104:8765/api/status
+  ready 为 true 才可以给前端用。
+
+网页：
+  cd gaosi/gaosi-vue3
+  npm install
+  npm run dev
+  电脑打开 https://localhost:5174
+  手机打开 https://<开发机局域网IP>:5174 ，接受证书警告后再点「开始实时定位」。
+  换了 4090 的 IP，要同时改两处：
+    gaosi-vue3/vite.config.js 里的 SERVER
+    gaosi-vue3/src/App.vue 里展示用的 SERVER
+
+
+三、调用约定
+
+基地址：http://10.100.77.104:8765
+经过网页开发服务器时，前端写相对路径 /api/... 即可。
+
+编码：JSON 响应是 UTF-8。
+跨域：响应带 Access-Control-Allow-Origin: *。
+      允许方法 GET、POST、OPTIONS，允许请求头 Content-Type。
+      OPTIONS 任意路径返回 204，没有正文。前端用 fetch 一般不用自己发 OPTIONS。
+鉴权：无。
+并发：服务用一把锁，同一时间只算一帧。上一帧没返回不要发下一帧。
+超时：一帧通常几秒。前端超时建议大于 30 秒。
+缓存：响应带 Cache-Control: no-store。
+
+
+四、GET /api/status
+
+看地图有没有装好。页面打开时先调一次。
+
+请求：无参数，无正文。
+
+响应：200，Content-Type: application/json; charset=utf-8
+
+字段：
+  ready        bool    true 表示可以调用 /api/localize
+  message      string  给人看的状态。ready 为 false 时这里是失败原因
+  registered   int     载入的建图照片张数。没就绪时是 0
+  points       int     三维点个数。没就绪时是 0
+  width        int     建图相机宽度，像素。没就绪时是 0
+  height       int     建图相机高度，像素。没就绪时是 0
+
+就绪示例：
+  {
+    "ready": true,
+    "message": "休息区地图已载入。用手机 1 倍主摄，竖着拍建过图的位置。",
+    "registered": 80,
+    "points": 20012,
+    "width": 1200,
+    "height": 1600
+  }
+
+未就绪示例（服务进程在，但地图没装上，HTTP 仍然是 200）：
+  {
+    "ready": false,
+    "message": "没找到地图。确认这个目录还在：D:\\facefusion\\museum\\office_kit2\\output\\sfm",
+    "registered": 0,
+    "points": 0,
+    "width": 0,
+    "height": 0
+  }
+
+
+五、POST /api/localize
+
+上传当前画面，返回坐标。
+
+请求：
+  Content-Type: image/jpeg
+  正文是 JPEG 的原始字节，不是 JSON，也不是 multipart/form-data。
+  不要用字段名包一层。
+  最大 20MB。空正文或超过 20MB 返回 400。
+  建议长边不超过 1600，JPEG 质量 0.85 左右。服务端会按建图相机的宽高比居中裁切并缩放。
+
+  照片要用建图时的那支镜头。休息区这张地图是手机后置 1 倍主摄。
+  0.5 倍超广角、笔记本摄像头，内参不一致，会定位失败或位置不准。
+
+fetch 示例：
+  const response = await fetch("/api/localize", {
+    method: "POST",
+    headers: { "Content-Type": "image/jpeg" },
+    body: blob
+  });
+  const data = await response.json();
+
+成功时 HTTP 200，示例：
+  {
+    "ok": true,
+    "inliers": 116,
+    "matches": 240,
+    "min_inliers": 30,
+    "seconds": 1.8,
+    "x": 1.948,
+    "y": -0.877,
+    "z": 2.059,
+    "yaw": 12.5,
+    "message": "定位成功。对照 8 张建图照片，耗时 1.8 秒。这是休息区地图的重建坐标，不是米。"
+  }
+
+算过但没定上，HTTP 仍是 200，坐标为空：
+  {
+    "ok": false,
+    "inliers": 12,
+    "matches": 40,
+    "min_inliers": 30,
+    "seconds": 3.2,
+    "x": null,
+    "y": null,
+    "z": null,
+    "yaw": null,
+    "message": "没定上。内点 12，要达到 30。站在休息区里已经拍过的位置，用 1 倍主摄再拍一张。"
+  }
+
+地图没就绪，或这张图打不开。HTTP 200，只有 ok 和 message，没有坐标字段：
+  {
+    "ok": false,
+    "message": "还没检查地图"
+  }
+
+服务内部抛错。HTTP 200：
+  {
+    "ok": false,
+    "message": "定位出错：具体异常文字"
+  }
+
+正文为空或超过 20MB。HTTP 400：
+  {
+    "ok": false,
+    "message": "照片为空或超过 20MB"
+  }
+
+路径不对。HTTP 404，正文是纯文本 not found，不是 JSON。
+
+字段说明：
+  ok           bool     true 才使用 x y z。false 时不要把 null 显示成 0
+  inliers      int      内点。符合同一个相机位置的角点个数。达到 30 才算成功
+  matches      int      新照片和建图照片对上、并且连着三维点的匹配条数
+  min_inliers  int      固定 30，成功门槛
+  seconds      number   服务端从开始处理这张图到出结果的秒数，不含网络排队
+  x            number|null   相机中心 X。ok 为 true 时保留 3 位小数
+  y            number|null   相机中心 Y
+  z            number|null   相机中心 Z
+  yaw          number|null   朝向角，度。正对建图坐标系 +Z 时接近 0。ok 为 true 时保留 1 位小数
+  message      string   给人看的一句话
+
+坐标含义：
+  x y z 是这次重建坐标系里的相机中心，不是米，也不是经纬度。
+  原点在建图相机附近。某一轴出现负数，只表示在该轴负方向。
+  原地转身时 x y z 应接近不变，变的是 yaw。
+  站着不动时数字只应小幅抖动。跳到另一组差很多的数，这一帧不要采纳。
+  这些数不能直接填进 SuperSplat 的位置栏。SuperSplat 里为了把模型转正做的旋转，不改变接口返回值。
+
+
+六、前端调用顺序
+
+  1. GET /api/status。ready 不是 true，就不要发照片，把 message 显示出来。
+  2. 从摄像头截当前帧，压成 JPEG。
+  3. POST /api/localize，等这一次返回。
+  4. ok 为 true：显示 x y z，以及 inliers、seconds。
+     ok 为 false：显示 message，坐标保持上一次成功的值或显示为空，不要写成 0。
+  5. 实时定位时，回到第 3 步。人按暂停就停止发送。
+
+不要并行发多张。服务会排队，页面上的耗时会把等待也算进去。
